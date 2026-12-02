@@ -99,4 +99,37 @@ object Barcode128Encoder {
         val digits = raw.filter { it.isDigit() }.padEnd(16, '0').take(16)
         return digits.chunked(4).joinToString("  ")
     }
+
+    /**
+     * Generates an official 16-digit membership smart card number.
+     * Starts with 8620 (86=AZ, 20=BestGroup), 11 deterministic digits, and Luhn checksum.
+     */
+    fun generate16DigitCardNumber(userId: String): String {
+        val prefix = "8620"
+        val cleanUser = userId.ifBlank { "BESTGROUP" }
+        val hash = Math.abs(cleanUser.hashCode().toLong())
+        val revHash = Math.abs(cleanUser.reversed().hashCode().toLong())
+        val combined = "$hash$revHash"
+        val digitsOnly = combined.filter { it.isDigit() }.padEnd(11, '3')
+        val middle11 = digitsOnly.take(11)
+        val base15 = "$prefix$middle11"
+        val checkDigit = calculateLuhnCheckDigit(base15)
+        return "$base15$checkDigit"
+    }
+
+    fun calculateLuhnCheckDigit(numberWithoutCheckDigit: String): Int {
+        var sum = 0
+        var alternate = true
+        for (i in numberWithoutCheckDigit.length - 1 downTo 0) {
+            var n = numberWithoutCheckDigit[i].digitToInt()
+            if (alternate) {
+                n *= 2
+                if (n > 9) n -= 9
+            }
+            sum += n
+            alternate = !alternate
+        }
+        val remainder = sum % 10
+        return if (remainder == 0) 0 else 10 - remainder
+    }
 }

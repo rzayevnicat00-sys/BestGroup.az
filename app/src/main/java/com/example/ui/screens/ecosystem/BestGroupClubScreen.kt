@@ -96,7 +96,19 @@ fun BestGroupClubScreen(
         (membership.totalSpentAzn / targetSpend).toFloat().coerceIn(0f, 1f)
     } else 1.0f
 
-    val memberNameDisplay = currentUser?.fullName?.ifBlank { "TƏLƏBƏ ADI" } ?: "TƏLƏBƏ ADI"
+    val memberNameDisplay = when {
+        !currentUser?.fullName.isNullOrBlank() -> currentUser!!.fullName.trim()
+        !currentUser?.email.isNullOrBlank() -> {
+            currentUser!!.email.substringBefore("@")
+                .replace(".", " ")
+                .replace("_", " ")
+                .split(" ")
+                .filter { it.isNotBlank() }
+                .joinToString(" ") { word -> word.replaceFirstChar { it.uppercase() } }
+        }
+        !currentUser?.phone.isNullOrBlank() -> currentUser!!.phone
+        else -> "BestGroup Üzvü"
+    }
     val memberJoinedDisplay = "Üzv: İyul 2026-dan"
 
     Scaffold(
@@ -167,7 +179,7 @@ fun BestGroupClubScreen(
             // 1. Rəqəmsal Klub Kartı (Digital Membership Card)
             item {
                 val effectiveCardNumber = membership.cardNumber.ifBlank {
-                    BestGroupClubService.generate16DigitCardNumber(currentUser?.uid ?: "")
+                    Barcode128Encoder.generate16DigitCardNumber(currentUser?.id ?: "")
                 }
                 DigitalClubCard(
                     tier = currentTier,
@@ -248,30 +260,63 @@ fun BestGroupClubScreen(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        // Google Wallet / Apple Wallet Button
-                        OutlinedButton(
-                            onClick = { showWalletModal = true },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = Color(0xFFF8FAFC),
-                                contentColor = ClubBrandNavy
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
+                        // Google Wallet Action Row (Kart əlavə et və Birbaşa Cüzdana keçid)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                Icons.Default.AccountBalanceWallet,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                "Google Wallet / Apple Wallet-ə əlavə et",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp
-                            )
+                            Button(
+                                onClick = { showWalletModal = true },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ClubBrandNavy
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.AccountBalanceWallet,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    "Wallet Kartı",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val opened = GoogleWalletPassService.openGoogleWalletApp(context)
+                                    if (opened) {
+                                        Toast.makeText(context, "Google Wallet cüzdanına keçid edilir...", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.5.dp, ClubBrandNavy),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = Color(0xFFF8FAFC),
+                                    contentColor = ClubBrandNavy
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    "Wallet-ə Keçid",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -951,11 +996,14 @@ fun BestGroupClubScreen(
 
     if (showWalletModal) {
         val effectiveCardNumber = membership.cardNumber.ifBlank {
-            BestGroupClubService.generate16DigitCardNumber(currentUser?.uid ?: "")
+            Barcode128Encoder.generate16DigitCardNumber(currentUser?.id ?: "")
+        }
+        val effectiveRefCode = membership.referralCode.ifBlank {
+            "BG-${currentUser?.id?.takeLast(5)?.uppercase() ?: "2026"}"
         }
         GoogleWalletModalBottomSheet(
             userName = memberNameDisplay,
-            referralCode = membership.referralCode,
+            referralCode = effectiveRefCode,
             cardNumber = effectiveCardNumber,
             tier = currentTier,
             bonusBalanceAzn = membership.bonusBalanceAzn,
@@ -1226,8 +1274,105 @@ fun GoogleWalletModalBottomSheet(
 
             var cardSavedToGallery by remember { mutableStateOf(false) }
 
-            // Action 1: Save Digital Card to Device Gallery (PNG with Barcode)
+            // Action 1 (PRIMARY): Real Google Wallet Official Save URL (RS256 Signed Pass)
             Button(
+                onClick = {
+                    GoogleWalletPassService.openGoogleWalletSaveUrl(
+                        context = context,
+                        customerName = userName,
+                        referralCode = referralCode,
+                        cardNumber = cleanCardNumber,
+                        tierTitle = tier.title,
+                        bonusBalanceAzn = bonusBalanceAzn
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF1B4F72)
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+            ) {
+                Icon(
+                    Icons.Default.AccountBalanceWallet,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "Google Wallet-də Aç və Saxla",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Action 2: Direct Transition to Open Google Wallet App
+            OutlinedButton(
+                onClick = {
+                    val opened = GoogleWalletPassService.openGoogleWalletApp(context)
+                    if (opened) {
+                        Toast.makeText(context, "Google Wallet cüzdanı açılır...", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.5.dp, Color(0xFF1B4F72)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color(0xFFF8FAFC),
+                    contentColor = Color(0xFF1B4F72)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Icon(
+                    Icons.Default.OpenInNew,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Google Wallet Cüzdanını Aç",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+            }
+
+            // Action 3: If not installed, provide Play Store install button
+            if (!isInstalled) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        GoogleWalletPassService.openGoogleWalletOnPlayStore(context)
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                ) {
+                    Icon(
+                        Icons.Default.InstallMobile,
+                        contentDescription = null,
+                        tint = Color(0xFF1E293B),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        "Google Wallet Tətbiqini Play Store-dan Quraşdır",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF1E293B)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Action 3: Save Digital Card to Device Gallery (PNG backup)
+            OutlinedButton(
                 onClick = {
                     val result = GoogleWalletPassService.savePassCardToGallery(
                         context = context,
@@ -1242,7 +1387,7 @@ fun GoogleWalletModalBottomSheet(
                         cardSavedToGallery = true
                         Toast.makeText(
                             context,
-                            "✅ Rəqəmsal VIP kart Qalereyaya saxlanıldı! İndi Google Wallet-də '+' basaraq əlavə edə bilərsiniz.",
+                            "✅ Rəqəmsal VIP kart Qalereyaya saxlanıldı!",
                             Toast.LENGTH_LONG
                         ).show()
                     } else {
@@ -1253,91 +1398,25 @@ fun GoogleWalletModalBottomSheet(
                         ).show()
                     }
                 },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (cardSavedToGallery) Color(0xFF16A34A) else Color(0xFF1B4F72)
-                ),
+                border = BorderStroke(1.dp, if (cardSavedToGallery) Color(0xFF16A34A) else Color(0xFFCBD5E1)),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .height(46.dp)
             ) {
                 Icon(
                     if (cardSavedToGallery) Icons.Default.CheckCircle else Icons.Default.Download,
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp)
+                    tint = if (cardSavedToGallery) Color(0xFF16A34A) else Color(0xFF1B4F72),
+                    modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (cardSavedToGallery) "Kart Qalereyaya Saxlanıldı (Hazırdır)" else "1. Rəqəmsal Kartı Qalereyaya Saxla (PNG)",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
+                    text = if (cardSavedToGallery) "Kart Qalereyaya Saxlanıldı" else "Rəqəmsal Kartı Qalereyaya Saxla (PNG)",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    color = if (cardSavedToGallery) Color(0xFF16A34A) else Color(0xFF1B4F72)
                 )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Action 2: Open Real Google Wallet App
-            OutlinedButton(
-                onClick = {
-                    val opened = GoogleWalletPassService.openGoogleWalletApp(context)
-                    if (opened) {
-                        Toast.makeText(
-                            context,
-                            "Google Wallet açılır. '+' düyməsinə toxunub kartı əlavə edin.",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    } else {
-                        Toast.makeText(context, "Google Wallet açıla bilmədi.", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                border = BorderStroke(1.5.dp, Color(0xFF1B4F72)),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
-                Icon(
-                    Icons.Default.AccountBalanceWallet,
-                    contentDescription = null,
-                    tint = Color(0xFF1B4F72),
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "2. Google Wallet Tətbiqini Aç (+ İlə Əlavə Et)",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    color = Color(0xFF1B4F72)
-                )
-            }
-
-            // If not installed, provide direct Play Store install button
-            if (!isInstalled) {
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = {
-                        GoogleWalletPassService.openGoogleWalletOnPlayStore(context)
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                ) {
-                    Icon(
-                        Icons.Default.InstallMobile,
-                        contentDescription = null,
-                        tint = Color(0xFF1E293B),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        "Google Wallet Tətbiqini Play Store-dan Quraşdır",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF1E293B)
-                    )
-                }
             }
 
             Spacer(modifier = Modifier.height(6.dp))

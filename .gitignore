@@ -1,26 +1,59 @@
-*.iml
-.gradle
-.kotlin
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
-local.properties
-.env
-debug.keystore
-
 # Built application files & artifacts
+*.apk
 *.ap_
 *.aab
 *.dex
 *.class
+*.zip
+BestGroup.az.apk
+BestGroup.az.zip
+
+# GitHub Workflows (if GitHub App lacks workflow permission)
+.github/workflows/
+
+# Generated build directories & caches
+build/
+/build
+app/build/
+**/build/
 .build-outputs/
 .build-outputs
+bin/
+gen/
+out/
+captures/
+/captures
+.externalNativeBuild
+.cxx
+.navigation/
+
+# Gradle files & caches
+.gradle/
+.gradle
+.kotlin/
+.kotlin
+
+# Local configuration files
+local.properties
+/local.properties
+.env
+
+# Keystore & sensitive keys
+*.jks
+*.keystore
+debug.keystore
+debug.keystore.base64
+*service-account*.json
+wallet-server/*service-account*.json
+wallet-server/gen-lang-client*.json
+public/assets/aistudio/*.json
+
+# IDE & OS files
+*.iml
+.idea/
+.DS_Store
+*.log
+
+# AI Studio platform internal files
+.aistudio/
+.aistudio

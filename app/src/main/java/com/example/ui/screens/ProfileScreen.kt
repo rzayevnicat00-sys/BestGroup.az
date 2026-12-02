@@ -42,6 +42,7 @@ import com.example.localization.Language
 import com.example.localization.StringKey
 import com.example.localization.localizedString
 import com.example.model.UserRole
+import com.example.services.club.GoogleWalletPassService
 import com.example.ui.theme.*
 import com.example.viewmodel.AppDestination
 import com.example.viewmodel.MainViewModel
@@ -539,6 +540,15 @@ fun ProfileScreen(
                             subtitle = "Loyallıq səviyyəsi, bonus balansı və referal dəvət",
                             onClick = { viewModel.navigateTo(AppDestination.BESTGROUP_CLUB) },
                             tag = "profile_menu_club"
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        ProfileMenuItem(
+                            icon = Icons.Default.AccountBalanceWallet,
+                            title = "Google Wallet",
+                            subtitle = "Google Wallet cüzdanına keçid və rəqəmsal kartlar",
+                            onClick = { GoogleWalletPassService.openGoogleWalletApp(context) },
+                            tag = "profile_menu_google_wallet"
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
