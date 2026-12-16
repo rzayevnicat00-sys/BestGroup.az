@@ -13,7 +13,7 @@ import kotlinx.coroutines.tasks.await
 class FcmTokenManager(
     private val context: Context,
     private val firestoreProvider: () -> FirebaseFirestore? = {
-        try { FirebaseFirestore.getInstance() } catch (_: Exception) { null }
+        FirebaseService.getNamedFirestore(context)
     },
     private val authProvider: () -> FirebaseAuth? = {
         try { FirebaseAuth.getInstance() } catch (_: Exception) { null }

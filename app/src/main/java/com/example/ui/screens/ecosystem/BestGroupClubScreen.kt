@@ -1284,7 +1284,11 @@ fun GoogleWalletModalBottomSheet(
                         cardNumber = cleanCardNumber,
                         tierTitle = tier.title,
                         bonusBalanceAzn = bonusBalanceAzn
-                    )
+                    ) { success, message ->
+                        if (success && !message.isNullOrBlank()) {
+                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFF1B4F72)

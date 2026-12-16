@@ -16,31 +16,27 @@ const CLASS_ID = process.env.WALLET_CLASS_ID || '338800000023224689.en_yaxsi_gru
  * Discovers the service account key file in the directory or environment.
  */
 function findServiceAccountKeyFile() {
+  const inlineEnvJson = process.env.GOOGLE_WALLET_SA_KEY_JSON;
+  if (inlineEnvJson && inlineEnvJson.trim()) {
+    try {
+      const rawJson = inlineEnvJson.trim().startsWith('{')
+        ? inlineEnvJson.trim()
+        : Buffer.from(inlineEnvJson.trim(), 'base64').toString('utf8');
+      const parsed = JSON.parse(rawJson);
+      if (parsed.type === 'service_account' && parsed.private_key && parsed.client_email) {
+        return { filePath: 'env:GOOGLE_WALLET_SA_KEY_JSON', data: parsed };
+      }
+    } catch (_) {}
+  }
+
   const possiblePaths = [
     process.env.GOOGLE_APPLICATION_CREDENTIALS,
     path.join(__dirname, 'service-account.json'),
-    path.join(__dirname, 'gen-lang-client-0453632710-51cb817bbc80.json'),
     path.join(__dirname, '..', 'service-account.json'),
-    path.join(__dirname, '..', 'gen-lang-client-0453632710-51cb817bbc80.json'),
   ].filter(Boolean);
 
   for (const p of possiblePaths) {
     if (fs.existsSync(p)) {
-      try {
-        const raw = fs.readFileSync(p, 'utf8');
-        const parsed = JSON.parse(raw);
-        if (parsed.type === 'service_account' && parsed.private_key && parsed.client_email) {
-          return { filePath: p, data: parsed };
-        }
-      } catch (_) {}
-    }
-  }
-
-  // Scan current directory for any json matching service_account
-  const files = fs.readdirSync(__dirname);
-  for (const f of files) {
-    if (f.endsWith('.json')) {
-      const p = path.join(__dirname, f);
       try {
         const raw = fs.readFileSync(p, 'utf8');
         const parsed = JSON.parse(raw);

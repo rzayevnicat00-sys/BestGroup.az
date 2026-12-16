@@ -2,7 +2,7 @@
   "entities": {
     "User": {
       "path": "users/{userId}",
-      "description": "User profile with academic credentials and role-based permissions",
+      "description": "User profile with academic credentials and server-managed RBAC role",
       "fields": {
         "uid": { "type": "string", "description": "Firebase Auth user ID" },
         "fullName": { "type": "string", "description": "Full legal name" },
@@ -12,11 +12,23 @@
         "faculty": { "type": "string", "description": "Faculty/Department" },
         "educationLevel": { "type": "string", "description": "Degree level: Bakalavr, Magistr, etc." },
         "profilePhoto": { "type": "string", "description": "Avatar storage URL" },
-        "role": { "type": "string", "description": "Access role: customer, operator, manager, admin" },
+        "role": { "type": "string", "description": "Access role: customer, operator, manager, admin (server/claim enforced)" },
         "preferredLanguage": { "type": "string", "description": "az, en, ru" },
         "theme": { "type": "string", "description": "system, light, dark" },
         "createdAt": { "type": "string", "description": "ISO timestamp or server time" },
         "updatedAt": { "type": "string", "description": "ISO timestamp of last update" }
+      }
+    },
+    "ClubMembership": {
+      "path": "users/{userId}/club/membership",
+      "description": "BestGroup Club loyalty tier, bonus balance, Luhn card number, and referral counters",
+      "fields": {
+        "tier": { "type": "string", "description": "STANDARD, SILVER, GOLD, PLATINUM" },
+        "bonusBalanceAzn": { "type": "number", "description": "Server-controlled AZN coin balance" },
+        "totalSpentAzn": { "type": "number", "description": "Cumulative verified spend in AZN" },
+        "completedOrdersCount": { "type": "number", "description": "Total ready orders count" },
+        "referralCode": { "type": "string", "description": "Unique BG-* invite code" },
+        "cardNumber": { "type": "string", "description": "16-digit 8620* Luhn card number" }
       }
     },
     "Order": {
@@ -46,6 +58,26 @@
         "statusHistory": { "type": "array", "description": "Timeline of status transitions" },
         "createdAt": { "type": "string", "description": "Creation timestamp" },
         "updatedAt": { "type": "string", "description": "Last update timestamp" }
+      }
+    },
+    "Conversation": {
+      "path": "conversations/{conversationId}",
+      "description": "Customer-staff support or order conversation thread",
+      "fields": {
+        "conversationId": { "type": "string", "description": "Conversation ID (support_{uid} or order_{orderId})" },
+        "customerId": { "type": "string", "description": "Customer Firebase UID" },
+        "orderId": { "type": "string", "description": "Optional linked order ID" },
+        "status": { "type": "string", "description": "active or closed" }
+      }
+    },
+    "Story": {
+      "path": "stories/{storyId}",
+      "description": "24-hour staff announcements and academic updates",
+      "fields": {
+        "storyId": { "type": "string", "description": "Story document ID" },
+        "createdBy": { "type": "string", "description": "Author staff UID" },
+        "mediaUrl": { "type": "string", "description": "Media download URL" },
+        "viewedUserIds": { "type": "array", "description": "List of viewer UIDs" }
       }
     }
   }

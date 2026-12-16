@@ -53,6 +53,7 @@ public/assets/aistudio/*.json
 .idea/
 .DS_Store
 *.log
+*-debug.log
 
 # AI Studio platform internal files
 .aistudio/

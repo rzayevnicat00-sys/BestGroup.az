@@ -95,17 +95,17 @@ class BestGroupRepository(
     val aiService = com.example.services.ai.BestGroupAiService()
 
     val academyService by lazy {
-        val fs = authService?.firestoreInstance ?: try { com.google.firebase.firestore.FirebaseFirestore.getInstance() } catch (_: Throwable) { null }
+        val fs = authService?.firestoreInstance ?: context?.let { FirebaseService.getNamedFirestore(it) }
         com.example.services.academy.AcademyService(fs)
     }
 
     val clubService by lazy {
-        val fs = authService?.firestoreInstance ?: try { com.google.firebase.firestore.FirebaseFirestore.getInstance() } catch (_: Throwable) { null }
+        val fs = authService?.firestoreInstance ?: context?.let { FirebaseService.getNamedFirestore(it) }
         com.example.services.club.BestGroupClubService(fs)
     }
 
     val crmService by lazy {
-        val fs = authService?.firestoreInstance ?: try { com.google.firebase.firestore.FirebaseFirestore.getInstance() } catch (_: Throwable) { null }
+        val fs = authService?.firestoreInstance ?: context?.let { FirebaseService.getNamedFirestore(it) }
         com.example.services.admin.CrmAndStaffService(fs)
     }
 
@@ -168,9 +168,30 @@ class BestGroupRepository(
         sharedPrefs?.getStringSet("read_notification_ids", emptySet())?.toSet() ?: emptySet()
     )
 
-    // Role switcher (useful to inspect customer experience vs admin dashboard)
+    // Customer preview toggle for already-authenticated staff (never mutates user role in live Firebase mode)
+    private val _isCustomerPreviewMode = MutableStateFlow(false)
+    val isCustomerPreviewMode: StateFlow<Boolean> = _isCustomerPreviewMode.asStateFlow()
+
+    fun setCustomerPreviewMode(enabled: Boolean) {
+        val user = _currentUser.value
+        val isGenuineStaff = user?.role in listOf(UserRole.ADMIN, UserRole.MANAGER, UserRole.OPERATOR) ||
+            FirebaseAuthService.isSuperAdminEmail(user?.email)
+        _isCustomerPreviewMode.value = if (isGenuineStaff) enabled else false
+    }
+
+    // Role switcher: in offline unit-test mode (authService == null), switches session role;
+    // in live Firebase mode, only toggles Customer Preview without mutating the authenticated role.
     fun switchUserRole(newRole: UserRole) {
-        _currentUser.value = _currentUser.value?.copy(role = newRole)
+        if (authService == null) {
+            _currentUser.value = _currentUser.value?.copy(role = newRole)
+        } else {
+            val user = _currentUser.value
+            val isGenuineStaff = user?.role in listOf(UserRole.ADMIN, UserRole.MANAGER, UserRole.OPERATOR) ||
+                FirebaseAuthService.isSuperAdminEmail(user?.email)
+            if (isGenuineStaff) {
+                _isCustomerPreviewMode.value = (newRole == UserRole.CUSTOMER)
+            }
+        }
     }
 
     suspend fun saveUserProfile(
@@ -503,26 +524,13 @@ class BestGroupRepository(
                  u.phone.filter { it.isDigit() }.endsWith(cleanInput.filter { it.isDigit() }))
             }
         }
-        if (user == null && cleanInput.contains("@") && FirebaseAuthService.isSuperAdminEmail(cleanInput)) {
+        // Offline local fallback only when running without Firebase (e.g. Robolectric unit tests)
+        if (authService == null && user == null && cleanInput.contains("@") && FirebaseAuthService.isSuperAdminEmail(cleanInput)) {
             user = User(
                 id = "admin_${cleanInput.substringBefore("@")}",
                 fullName = "Nicat Rzayev",
                 email = cleanInput,
-                phone = "+994500000000",
-                university = "BestGroup.az",
-                faculty = "Admin",
-                degreeLevel = "Bakalavriat",
-                role = UserRole.ADMIN,
-                phoneVerified = true,
-                isOnline = true
-            )
-        }
-        if (user == null && (cleanInput.contains("500000000") || cleanInput == "0500000000" || cleanInput == "+994500000000")) {
-            user = User(
-                id = "admin_rzayevnicat00",
-                fullName = "Nicat Rzayev",
-                email = "rzayevnicat00@gmail.com",
-                phone = "+994500000000",
+                phone = "",
                 university = "BestGroup.az",
                 faculty = "Admin",
                 degreeLevel = "Bakalavriat",
@@ -614,11 +622,15 @@ class BestGroupRepository(
         scope.launch {
             authService.authStateFlow().collect { fbUser ->
                 if (fbUser != null) {
-                    val isSuperAdmin = FirebaseAuthService.isSuperAdminEmail(fbUser.email)
+                    val verifiedSuperAdmin = fbUser.isEmailVerified && FirebaseAuthService.isSuperAdminEmail(fbUser.email)
                     val profile = authService.fetchUserProfile(fbUser.uid)
-                    val isAdmin = isSuperAdmin || profile?.role in listOf(UserRole.ADMIN, UserRole.MANAGER, UserRole.OPERATOR)
+                    val isStaff = verifiedSuperAdmin || profile?.role in listOf(UserRole.ADMIN, UserRole.MANAGER, UserRole.OPERATOR)
                     if (profile != null) {
-                        _currentUser.value = if (isAdmin) profile.copy(role = UserRole.ADMIN, isTwoFactorEnabled = false) else profile
+                        _currentUser.value = when {
+                            verifiedSuperAdmin -> profile.copy(role = UserRole.ADMIN, isTwoFactorEnabled = false)
+                            isStaff -> profile.copy(isTwoFactorEnabled = false)
+                            else -> profile
+                        }
                     } else {
                         _currentUser.value = User(
                             id = fbUser.uid,
@@ -628,11 +640,11 @@ class BestGroupRepository(
                             university = "",
                             faculty = "",
                             degreeLevel = "Bakalavriat",
-                            role = if (isAdmin) UserRole.ADMIN else UserRole.CUSTOMER,
+                            role = if (verifiedSuperAdmin) UserRole.ADMIN else UserRole.CUSTOMER,
                             isTwoFactorEnabled = false
                         )
                     }
-                    if (isAdmin) {
+                    if (isStaff) {
                         _isTwoFactorEnabled.value = false
                         sharedPrefs?.edit()?.putBoolean("two_factor_enabled", false)?.commit()
                     }
@@ -642,9 +654,9 @@ class BestGroupRepository(
                     } catch (_: Throwable) {
                         // Safe non-blocking fallback
                     }
-                    // Restore user's persisted theme preference if saved on account
+                    // Restore user's persisted theme preference if saved on account using the named Firestore instance
                     try {
-                        val remoteDoc = com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                        val remoteDoc = authService.firestoreInstance
                             .collection("users").document(fbUser.uid).get().await()
                         val remoteTheme = remoteDoc.getString("theme")
                         if (!remoteTheme.isNullOrBlank()) {
@@ -961,13 +973,18 @@ class BestGroupRepository(
                 if (res is AuthResult.Success) {
                     setRememberMe(rememberMe)
                     val isSuperAdmin = FirebaseAuthService.isSuperAdminEmail(res.data.email)
-                    val isAdmin = isSuperAdmin || res.data.role in listOf(UserRole.ADMIN, UserRole.MANAGER, UserRole.OPERATOR)
-                    val finalUser = if (isAdmin) res.data.copy(role = UserRole.ADMIN, isTwoFactorEnabled = false) else res.data
-                    if (isAdmin) {
+                    val isStaff = isSuperAdmin || res.data.role in listOf(UserRole.ADMIN, UserRole.MANAGER, UserRole.OPERATOR)
+                    val finalUser = when {
+                        isSuperAdmin -> res.data.copy(role = UserRole.ADMIN, isTwoFactorEnabled = false)
+                        isStaff -> res.data.copy(isTwoFactorEnabled = false)
+                        else -> res.data
+                    }
+                    if (isStaff) {
                         _isTwoFactorEnabled.value = false
                         sharedPrefs?.edit()?.putBoolean("two_factor_enabled", false)?.commit()
                     }
                     _currentUser.value = finalUser
+                    _isCustomerPreviewMode.value = false
 
                     val sessionId = securityManager?.getDeviceSessionId() ?: UUID.randomUUID().toString()
                     val devName = DeviceSessionService.getDeviceDisplayName()
@@ -979,7 +996,6 @@ class BestGroupRepository(
             } else {
                 setRememberMe(rememberMe)
                 val isSuperAdmin = FirebaseAuthService.isSuperAdminEmail(email)
-                val isAdmin = isSuperAdmin || email.contains("admin", ignoreCase = true) || email.startsWith("staff@", ignoreCase = true) || email.startsWith("operator@", ignoreCase = true) || email.startsWith("manager@", ignoreCase = true)
                 val fallbackUser = User(
                     id = "usr_${UUID.randomUUID()}",
                     fullName = email.substringBefore("@").replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() },
@@ -988,14 +1004,15 @@ class BestGroupRepository(
                     university = "",
                     faculty = "",
                     degreeLevel = "Bakalavriat",
-                    role = if (isAdmin) UserRole.ADMIN else UserRole.CUSTOMER,
+                    role = if (isSuperAdmin) UserRole.ADMIN else UserRole.CUSTOMER,
                     isTwoFactorEnabled = false
                 )
-                if (isAdmin) {
+                if (isSuperAdmin) {
                     _isTwoFactorEnabled.value = false
                     sharedPrefs?.edit()?.putBoolean("two_factor_enabled", false)?.commit()
                 }
                 _currentUser.value = fallbackUser
+                _isCustomerPreviewMode.value = false
                 val sessionId = securityManager?.getDeviceSessionId() ?: UUID.randomUUID().toString()
                 val devName = DeviceSessionService.getDeviceDisplayName()
                 sessionService?.registerOrUpdateSession(fallbackUser.id, sessionId)
@@ -1089,6 +1106,7 @@ class BestGroupRepository(
         setRememberMe(false)
         authService?.signOut()
         _currentUser.value = null
+        _isCustomerPreviewMode.value = false
         _orders.value = emptyList()
         _conversations.value = emptyList()
         _adminCustomers.value = emptyList()

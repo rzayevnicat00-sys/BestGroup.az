@@ -19,13 +19,21 @@ class DeviceSessionService(private val firestore: FirebaseFirestore) {
         private const val TAG = "DeviceSessionService"
 
         fun getDeviceDisplayName(): String {
-            val manufacturer = Build.MANUFACTURER.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-            val model = Build.MODEL
-            return if (model.startsWith(manufacturer, ignoreCase = true)) model else "$manufacturer $model"
+            val rawManufacturer = (Build.MANUFACTURER as? String).orEmpty().trim()
+            val manufacturer = rawManufacturer.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            val model = (Build.MODEL as? String).orEmpty().trim()
+            return when {
+                model.isBlank() && manufacturer.isBlank() -> "Android Device"
+                manufacturer.isBlank() -> model
+                model.isBlank() -> manufacturer
+                model.startsWith(manufacturer, ignoreCase = true) -> model
+                else -> "$manufacturer $model"
+            }
         }
 
         fun getOsDisplayName(): String {
-            return "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+            val release = (Build.VERSION.RELEASE as? String).orEmpty().ifBlank { "14" }
+            return "Android $release (API ${Build.VERSION.SDK_INT})"
         }
     }
 

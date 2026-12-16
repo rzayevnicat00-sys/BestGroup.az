@@ -204,14 +204,8 @@ fun AuthScreen(
                 return
             }
 
-            // Admin hesablarına giriş və qeydiyyat zamanı 2FA / SMS OTP tələbi ləğv edilir
-            val isStaffUser = com.example.services.firebase.FirebaseAuthService.isSuperAdminEmail(emailClean) ||
-                              emailClean.contains("admin", ignoreCase = true) ||
-                              emailClean.startsWith("admin@", ignoreCase = true) ||
-                              emailClean.startsWith("staff@", ignoreCase = true) ||
-                              emailClean.startsWith("manager@", ignoreCase = true) ||
-                              emailClean.startsWith("operator@", ignoreCase = true)
-            if (isStaffUser) {
+            val isSuperAdmin = com.example.services.firebase.FirebaseAuthService.isSuperAdminEmail(emailClean)
+            if (isSuperAdmin) {
                 performRegistration(phoneVerified = true)
             } else {
                 startRegisterSmsVerification()

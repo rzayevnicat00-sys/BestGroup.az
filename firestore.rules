@@ -10,7 +10,7 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
-    // Secure Custom Claims validation
+    // Verified Firebase Auth Custom Claims ONLY (never trust mutable Firestore role fields)
     function hasStaffClaim() {
       return isAuthenticated() && (
         (request.auth.token.keys().hasAny(['role']) && request.auth.token.role in ['admin', 'manager', 'operator']) ||
@@ -28,61 +28,40 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isAuthenticated() && (
+      return isAuthenticated() &&
+        request.auth.token.email_verified == true &&
         request.auth.token.keys().hasAny(['email']) && (
           request.auth.token.email in ['elmarmmdov1@gmail.com', 'rzayevnicat00@gmail.com'] ||
           request.auth.token.email.matches('(?i)^(elmarmmdov1|rzayevnicat00)@gmail[.]com$')
-        )
-      );
+        );
     }
 
-    function isDocAdmin() {
-      return isAuthenticated() && (
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['role']) &&
-        (
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'manager', 'operator', 'ADMIN', 'MANAGER', 'OPERATOR'] ||
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role.matches('(?i)^(admin|manager|operator)$')
-        )
-      );
-    }
-
-    // Role check: super admin (elmarmmdov1@gmail.com, rzayevnicat00@gmail.com), custom claims, or user document role
     function isAdmin() {
-      return isSuperAdmin() || hasAdminClaim() || (
-        isAuthenticated() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['role']) &&
-        (
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'ADMIN'] ||
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role.matches('(?i)^admin$')
-        )
-      );
+      return isSuperAdmin() || hasAdminClaim();
     }
 
     function isStaff() {
-      return isSuperAdmin() || hasStaffClaim() || isDocAdmin();
+      return isSuperAdmin() || hasStaffClaim();
     }
 
-    // Users Collection
+    // Users Collection: strictly private to owner and verified staff
     match /users/{userId} {
-      allow read: if true;
-      // On registration, role must strictly default to customer (or admin if super admin)
-      allow create: if isOwner(userId) && (request.resource.data.role == 'customer' || isSuperAdmin() || isAdmin());
-      // Users can only update their profile; customers CANNOT alter role, id, or set isSuperAdmin
-      allow update: if isStaff() || isAdmin() || (
+      allow read: if isOwner(userId) || isStaff();
+
+      // New accounts must strictly register with role == 'customer' and without isSuperAdmin flag
+      allow create: if isOwner(userId) &&
+        request.resource.data.role == 'customer' &&
+        (!request.resource.data.keys().hasAny(['isSuperAdmin']) || request.resource.data.isSuperAdmin == false);
+
+      // Customers can update profile preferences ONLY; cannot modify role, uid, id, or privilege flags
+      allow update: if isAdmin() || (
         isOwner(userId) &&
-        (!request.resource.data.keys().hasAny(['role']) || request.resource.data.role == resource.data.role) &&
-        (!request.resource.data.keys().hasAny(['id']) || request.resource.data.id == resource.data.id) &&
-        (!request.resource.data.keys().hasAny(['isSuperAdmin']) || request.resource.data.isSuperAdmin == false)
-      ) || (
-        // Allow unauthenticated password update timestamp during verified password reset
-        !isAuthenticated() &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['passwordUpdatedAt', 'updatedAt'])
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'id', 'uid', 'isSuperAdmin'])
       );
+
       allow delete: if isAdmin();
 
-      // Devices Subcollection for secure FCM tokens
+      // FCM Devices Subcollection
       match /devices/{deviceId} {
         allow read: if isOwner(userId) || isStaff();
         allow write: if isOwner(userId) || isAdmin();
@@ -90,11 +69,10 @@ service cloud.firestore {
 
       // Active Device Sessions
       match /sessions/{sessionId} {
-        allow read: if isOwner(userId) || isStaff();
-        allow write: if isOwner(userId) || isStaff();
+        allow read, write: if isOwner(userId) || isStaff();
       }
 
-      // Login History
+      // Login History (append-only for owners, immutable against tampering)
       match /login_history/{historyId} {
         allow read: if isOwner(userId) || isStaff();
         allow create: if isOwner(userId) || isStaff();
@@ -106,22 +84,44 @@ service cloud.firestore {
         allow read, write: if isOwner(userId) || isStaff();
       }
 
-      // BestGroup Club Membership & Preferences
-      match /club/{docId} {
-        allow read: if true;
-        allow write: if isOwner(userId) || isStaff();
+      // Per-user security notifications
+      match /notifications/{notificationId} {
+        allow read, write: if isOwner(userId) || isStaff();
       }
 
-      // Bonus Transactions History
+      // BestGroup Academy progress (bookmarks / read tracking)
+      match /academy_progress/{docId} {
+        allow read, write: if isOwner(userId) || isStaff();
+      }
+
+      // BestGroup Club Membership & Preferences (balances & tiers controlled by server/staff)
+      match /club/{docId} {
+        allow read: if isOwner(userId) || isStaff();
+        allow create: if isStaff() || (
+          isOwner(userId) &&
+          request.resource.data.bonusBalanceAzn == 5.0 &&
+          request.resource.data.totalSpentAzn == 0.0 &&
+          request.resource.data.completedOrdersCount == 0 &&
+          request.resource.data.referredUsersCount == 0 &&
+          request.resource.data.totalReferralBonusAzn == 0.0
+        );
+        allow update: if isStaff() || (
+          isOwner(userId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cardNumber'])
+        );
+        allow delete: if isAdmin();
+      }
+
+      // Bonus Transactions History (server/staff only writes)
       match /bonus_transactions/{txId} {
         allow read: if isOwner(userId) || isStaff();
-        allow write: if isOwner(userId) || isStaff();
+        allow write: if isStaff();
       }
 
-      // Club Referrals (Friends invited by user)
+      // Club Referrals (server/staff only writes; owners can read their own referrals)
       match /club_referrals/{refId} {
         allow read: if isOwner(userId) || isStaff();
-        allow write: if isAuthenticated() || isStaff();
+        allow write: if isStaff();
       }
     }
 
@@ -130,22 +130,32 @@ service cloud.firestore {
       allow get: if isStaff() || (isAuthenticated() && (resource == null || resource.data.userId == request.auth.uid));
       allow list: if isStaff() || (isAuthenticated() && resource.data.userId == request.auth.uid);
 
-      // Customer can create only their own orders with waiting/pending status
       allow create: if isAuthenticated() &&
         request.resource.data.userId == request.auth.uid &&
         request.resource.data.status in ['waiting', 'pending'] &&
         (!request.resource.data.keys().hasAny(['assignedStaffId', 'assignedOperatorId']) || request.resource.data.assignedStaffId == null);
 
-      // Updates: Staff can update any order. Customers can only update non-restricted fields on their own orders.
-      // Customers CANNOT alter: userId, orderId, orderNumber, status, or staff assignments.
+      // Customers can only update files/documentVersions/review/notes on their own orders;
+      // CANNOT alter userId, orderId, orderNumber, status, progressPercent, estimatedPriceAzn, staff assignment, stages, or tasks.
       allow update: if isStaff() || (
         isAuthenticated() &&
         resource.data.userId == request.auth.uid &&
-        request.resource.data.userId == resource.data.userId &&
-        request.resource.data.orderId == resource.data.orderId &&
-        request.resource.data.orderNumber == resource.data.orderNumber &&
-        request.resource.data.status == resource.data.status &&
-        (!request.resource.data.keys().hasAny(['assignedStaffId']) || request.resource.data.assignedStaffId == resource.data.assignedStaffId)
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'userId',
+          'customerId',
+          'orderId',
+          'orderNumber',
+          'status',
+          'progressPercent',
+          'estimatedPriceAzn',
+          'assignedStaffId',
+          'assignedStaffName',
+          'assignedOperatorId',
+          'statusHistory',
+          'liveStages',
+          'tasks',
+          'currentStage'
+        ])
       );
 
       allow delete: if isAdmin();
@@ -153,9 +163,6 @@ service cloud.firestore {
 
     // Conversations Collection
     match /conversations/{conversationId} {
-      // Cross-document ownership validation:
-      // For general conversations (orderId null or empty), order linkage is not required.
-      // For order-linked conversations (orderId provided), the referenced order MUST exist AND belong to request.auth.uid.
       function orderBelongsToCaller(orderId) {
         return (orderId == null || orderId == '') || (
           exists(/databases/$(database)/documents/orders/$(orderId)) &&
@@ -163,20 +170,17 @@ service cloud.firestore {
         );
       }
 
-      // Read single conversation: staff, non-existent document check, or verified conversation customer
       allow get: if isAuthenticated() && (
         isStaff() ||
         resource == null ||
         resource.data.customerId == request.auth.uid
       );
 
-      // List conversations: only staff or the verified conversation customer
       allow list: if isAuthenticated() && (
         isStaff() ||
         resource.data.customerId == request.auth.uid
       );
 
-      // Create conversation: customer creates strictly for themselves and MUST own the order if specified
       allow create: if isAuthenticated() && (
         isStaff() ||
         (
@@ -189,22 +193,18 @@ service cloud.firestore {
         )
       );
 
-      // Update conversation:
-      // Customer cannot modify security-sensitive fields:
-      // customerId, orderId, conversationId, assignedStaffId, status, unreadForStaff, createdAt
       allow update: if isAuthenticated() && (
         isStaff() ||
         (
           resource.data.customerId == request.auth.uid &&
-          request.resource.data.customerId == resource.data.customerId &&
-          request.resource.data.conversationId == resource.data.conversationId &&
-          (
-            (!resource.data.keys().hasAny(['orderId']) && !request.resource.data.keys().hasAny(['orderId'])) ||
-            request.resource.data.orderId == resource.data.orderId
-          ) &&
-          (!resource.data.keys().hasAny(['assignedStaffId']) || request.resource.data.assignedStaffId == resource.data.assignedStaffId) &&
-          (!resource.data.keys().hasAny(['status']) || request.resource.data.status == resource.data.status) &&
-          (!resource.data.keys().hasAny(['createdAt']) || request.resource.data.createdAt == resource.data.createdAt)
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'customerId',
+            'conversationId',
+            'orderId',
+            'assignedStaffId',
+            'status',
+            'createdAt'
+          ])
         )
       );
 
@@ -220,18 +220,11 @@ service cloud.firestore {
           return get(/databases/$(database)/documents/conversations/$(conversationId)).data;
         }
 
-        // Read messages: customer of this conversation or staff
         allow read: if isAuthenticated() && (
           isStaff() ||
           (parentConversationExists() && getParentConversation().customerId == request.auth.uid)
         );
 
-        // Create message:
-        // - Authenticated
-        // - Staff or verified conversation owner
-        // - Customer senderId MUST strictly match request.auth.uid
-        // - Customer senderRole MUST be 'customer' (cannot impersonate staff)
-        // - text size between 1 and 4000 characters
         allow create: if isAuthenticated() && (
           isStaff() ||
           (
@@ -241,21 +234,17 @@ service cloud.firestore {
             request.resource.data.senderRole == 'customer' &&
             request.resource.data.conversationId == conversationId &&
             request.resource.data.text is string &&
-            request.resource.data.text.size() > 0
+            request.resource.data.text.size() > 0 &&
+            request.resource.data.text.size() <= 4000
           )
         );
 
-        // Update message: customer can only update read status of incoming staff messages
-        // Customer CANNOT alter senderId, senderRole, conversationId, messageId, text, messageType or createdAt
         allow update: if isAuthenticated() && (
           isStaff() ||
           (
             parentConversationExists() &&
             getParentConversation().customerId == request.auth.uid &&
-            request.resource.data.senderId == resource.data.senderId &&
-            request.resource.data.senderRole == resource.data.senderRole &&
-            request.resource.data.conversationId == resource.data.conversationId &&
-            request.resource.data.text == resource.data.text
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead', 'readAt', 'status'])
           )
         );
 
@@ -263,10 +252,28 @@ service cloud.firestore {
       }
     }
 
-    // Notifications Collection
+    // Root Notifications Collection
     match /notifications/{notificationId} {
-      allow read, update: if isAuthenticated() && (resource.data.userId == request.auth.uid || isStaff());
-      allow create, delete: if isStaff() || (isAuthenticated() && request.resource.data.userId == request.auth.uid);
+      allow read, update: if isStaff() || (
+        isAuthenticated() &&
+        resource != null &&
+        resource.data.keys().hasAny(['userId']) &&
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isStaff() || (
+        isAuthenticated() && (
+          (request.resource.data.keys().hasAll(['forAdmin', 'senderId']) &&
+           request.resource.data.forAdmin == true &&
+           request.resource.data.senderId == request.auth.uid) ||
+          (request.resource.data.keys().hasAny(['userId']) &&
+           request.resource.data.userId == request.auth.uid)
+        )
+      );
+      allow delete: if isStaff() || (
+        isAuthenticated() &&
+        resource.data.keys().hasAny(['userId']) &&
+        resource.data.userId == request.auth.uid
+      );
     }
 
     // Services Catalog (Publicly readable, staff-writable)
@@ -288,46 +295,56 @@ service cloud.firestore {
       allow write: if isStaff();
     }
 
-    // App Updates & Version Releases (Publicly readable, staff/admin writable)
+    // App Updates & Version Releases
     match /app_updates/{updateId} {
       allow read: if true;
       allow write: if isStaff();
     }
 
-    // App Configuration & In-app Updates (app_config/update)
+    // App Configuration & In-app Updates
     match /app_config/{configId} {
       allow read: if true;
       allow write: if isStaff();
     }
 
-    // Stories Collection (Publicly readable, authenticated writable)
+    // Stories Collection: Publicly readable, staff create/delete, customers can only append own UID once
     match /stories/{storyId} {
       allow read: if true;
-      allow create, delete, update: if isAuthenticated();
+      allow create, delete: if isStaff();
+      allow update: if isStaff() || (
+        isAuthenticated() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewedUserIds']) && (
+          request.resource.data.viewedUserIds == resource.data.viewedUserIds || (
+            !(request.auth.uid in resource.data.viewedUserIds) &&
+            request.resource.data.viewedUserIds.hasAll(resource.data.viewedUserIds) &&
+            request.resource.data.viewedUserIds.size() == resource.data.viewedUserIds.size() + 1 &&
+            request.auth.uid in request.resource.data.viewedUserIds
+          )
+        )
+      );
     }
 
-    // Admin Security & Audit Logs (Audited operations by staff/admins)
+    // Admin Security & Audit Logs (Append-only by staff, immutable)
     match /admin_audit_logs/{logId} {
-      allow read: if isStaff() || isAdmin();
-      allow create: if isStaff() || isAdmin();
-      allow update, delete: if isSuperAdmin();
+      allow read, create: if isStaff();
+      allow update, delete: if false;
     }
 
-    // BestGroup Club Tier Configurations (Configurable by admin, readable by all)
+    // BestGroup Club Tier Configurations
     match /club_config/{docId} {
       allow read: if true;
-      allow write: if isStaff() || isAdmin();
+      allow write: if isStaff();
     }
 
-    // BestGroup Club Campaigns (Managed by admin, readable by all)
+    // BestGroup Club Campaigns
     match /club_campaigns/{campId} {
       allow read: if true;
-      allow write: if isStaff() || isAdmin();
+      allow write: if isStaff();
     }
 
-    // Collection Group query for referral lookup
+    // Collection Group queries on club restricted to staff/admin only (referrals run via Cloud Function)
     match /{path=**}/club/{docId} {
-      allow read: if true;
+      allow read: if isStaff();
     }
   }
 }

@@ -108,9 +108,12 @@ fun ProfileScreen(
 
     val isAuthorizedStaff = user?.role in listOf(UserRole.ADMIN, UserRole.MANAGER, UserRole.OPERATOR) ||
                           com.example.services.firebase.FirebaseAuthService.isSuperAdminEmail(user?.email)
+    val isCustomerPreviewMode by viewModel.isCustomerPreviewMode.collectAsState()
 
     LaunchedEffect(Unit, isAuthorizedStaff) {
-        viewModel.ensureAdminDataObserved()
+        if (isAuthorizedStaff) {
+            viewModel.ensureAdminDataObserved()
+        }
     }
 
     Scaffold(
@@ -395,19 +398,21 @@ fun ProfileScreen(
                     }
                 }
 
-                item {
-                    Button(
-                        onClick = { viewModel.navigateTo(AppDestination.ADMIN_DASHBOARD) },
-                        colors = ButtonDefaults.buttonColors(containerColor = BirbankRed, contentColor = Color.White),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("open_admin_dashboard_btn")
-                    ) {
-                        Icon(Icons.Default.Dashboard, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(localizedString(StringKey.ADMIN_TITLE), fontWeight = FontWeight.Bold)
+                if (!isCustomerPreviewMode) {
+                    item {
+                        Button(
+                            onClick = { viewModel.navigateTo(AppDestination.ADMIN_DASHBOARD) },
+                            colors = ButtonDefaults.buttonColors(containerColor = BirbankRed, contentColor = Color.White),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("open_admin_dashboard_btn")
+                        ) {
+                            Icon(Icons.Default.Dashboard, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(localizedString(StringKey.ADMIN_TITLE), fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
 
@@ -433,7 +438,7 @@ fun ProfileScreen(
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Admin paneli ilə müştəri interfeysi arasında keçid edərək hər iki görünüşü canlı sınaqdan keçirə bilərsiniz.",
+                                text = "Admin paneli ilə müştəri interfeysi arasında keçid edərək hər iki görünüşü canlı sınaqdan keçirə bilərsiniz (rolunuz dəyişmir).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = BirbankTextSecondary
                             )
@@ -443,10 +448,10 @@ fun ProfileScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
-                                    onClick = { viewModel.switchUserRole(UserRole.ADMIN) },
+                                    onClick = { viewModel.setCustomerPreviewMode(false) },
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (user?.role == UserRole.ADMIN) BirbankRed else BirbankSearchBg,
-                                        contentColor = if (user?.role == UserRole.ADMIN) Color.White else BirbankTextPrimary
+                                        containerColor = if (!isCustomerPreviewMode) BirbankRed else BirbankSearchBg,
+                                        contentColor = if (!isCustomerPreviewMode) Color.White else BirbankTextPrimary
                                     ),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.weight(1f)
@@ -454,10 +459,10 @@ fun ProfileScreen(
                                     Text("👑 Admin Rejimi", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                                 Button(
-                                    onClick = { viewModel.switchUserRole(UserRole.CUSTOMER) },
+                                    onClick = { viewModel.setCustomerPreviewMode(true) },
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (user?.role == UserRole.CUSTOMER) BirbankRed else BirbankSearchBg,
-                                        contentColor = if (user?.role == UserRole.CUSTOMER) Color.White else BirbankTextPrimary
+                                        containerColor = if (isCustomerPreviewMode) BirbankRed else BirbankSearchBg,
+                                        contentColor = if (isCustomerPreviewMode) Color.White else BirbankTextPrimary
                                     ),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.weight(1f)

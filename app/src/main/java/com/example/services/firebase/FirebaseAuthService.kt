@@ -13,6 +13,7 @@ import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -121,9 +122,7 @@ class FirebaseAuthService(
             val now = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
 
             val isSuperAdmin = isSuperAdminEmail(email)
-            val initialRole = if (isSuperAdmin) UserRole.ADMIN else UserRole.CUSTOMER
-            val initialRoleStr = if (isSuperAdmin) "admin" else "customer"
-
+            // Always create Firestore profile as 'customer'; elevated roles are granted only server-side via Custom Claims.
             val userProfile = User(
                 id = firebaseUser.uid,
                 fullName = fullName.trim(),
@@ -132,7 +131,7 @@ class FirebaseAuthService(
                 university = university.trim(),
                 faculty = faculty.trim(),
                 degreeLevel = educationLevel.trim(),
-                role = initialRole,
+                role = UserRole.CUSTOMER,
                 phoneVerified = phoneVerified
             )
 
@@ -146,7 +145,7 @@ class FirebaseAuthService(
                 "faculty" to userProfile.faculty,
                 "educationLevel" to userProfile.degreeLevel,
                 "profilePhoto" to "",
-                "role" to initialRoleStr,
+                "role" to "customer",
                 "preferredLanguage" to "az",
                 "theme" to "system",
                 "createdAt" to now,
@@ -156,7 +155,16 @@ class FirebaseAuthService(
             // Save to Firestore under users/{userId}
             firestore.collection("users").document(firebaseUser.uid).set(profileMap).await()
 
-            AuthResult.Success(userProfile)
+            var resolvedUser = userProfile
+            if (isSuperAdmin && firebaseUser.isEmailVerified) {
+                try {
+                    functions().getHttpsCallable("syncStaffClaims").call().await()
+                    firebaseUser.getIdToken(true).await()
+                    resolvedUser = userProfile.copy(role = UserRole.ADMIN)
+                } catch (_: Exception) {}
+            }
+
+            AuthResult.Success(resolvedUser)
         } catch (e: Exception) {
             AuthResult.Error(mapFirebaseError(e), e)
         }
@@ -165,43 +173,9 @@ class FirebaseAuthService(
     suspend fun signIn(email: String, pass: String): AuthResult<User> {
         return try {
             val cleanEmail = email.trim().lowercase(Locale.ROOT)
-            val isSuperAdmin = isSuperAdminEmail(cleanEmail)
-
-            var firebaseUser = try {
-                val authResult = auth.signInWithEmailAndPassword(cleanEmail, pass).await()
-                authResult.user
-            } catch (e: Exception) {
-                if (isSuperAdmin) {
-                    try {
-                        val createResult = auth.createUserWithEmailAndPassword(cleanEmail, pass).await()
-                        createResult.user
-                    } catch (_: Exception) {
-                        null
-                    }
-                } else {
-                    return AuthResult.Error(mapFirebaseError(e), e)
-                }
-            }
-
-            if (firebaseUser == null && isSuperAdmin) {
-                val superUser = User(
-                    id = "superadmin_${cleanEmail.substringBefore("@")}",
-                    fullName = "Nicat Rzayev",
-                    email = cleanEmail,
-                    phone = "+994500000000",
-                    university = "BestGroup.az",
-                    faculty = "Admin",
-                    degreeLevel = "Bakalavriat",
-                    role = UserRole.ADMIN,
-                    phoneVerified = true,
-                    isOnline = true
-                )
-                return AuthResult.Success(superUser)
-            }
-
-            if (firebaseUser == null) {
-                return AuthResult.Error("Giriş uğursuz oldu.")
-            }
+            val authResult = auth.signInWithEmailAndPassword(cleanEmail, pass).await()
+            val firebaseUser = authResult.user
+                ?: return AuthResult.Error("Giriş uğursuz oldu.")
 
             val userDoc = try {
                 firestore.collection("users").document(firebaseUser.uid).get().await()
@@ -209,42 +183,31 @@ class FirebaseAuthService(
                 null
             }
 
-            val claimsRole = try {
-                val tokenResult = firebaseUser.getIdToken(false).await()
-                (tokenResult.claims["role"] as? String)
-                    ?: if (tokenResult.claims["admin"] == true) "admin"
-                    else if (tokenResult.claims["manager"] == true) "manager"
-                    else if (tokenResult.claims["operator"] == true) "operator"
-                    else null
-            } catch (_: Exception) {
-                null
-            }
-
+            var claimsRole = readClaimsRole(firebaseUser, forceRefresh = false)
             val docEmail = userDoc?.getString("email") ?: (firebaseUser.email ?: cleanEmail)
             val docRole = userDoc?.getString("role")?.lowercase()
-            val isEffectiveSuperAdmin = isSuperAdmin || isSuperAdminEmail(docEmail) || isSuperAdminEmail(firebaseUser.email)
+            val verifiedSuperAdmin = firebaseUser.isEmailVerified && isSuperAdminEmail(firebaseUser.email ?: docEmail)
 
-            val role = when {
-                isEffectiveSuperAdmin -> UserRole.ADMIN
-                claimsRole?.lowercase() == "admin" || docRole == "admin" -> UserRole.ADMIN
-                claimsRole?.lowercase() == "manager" || docRole == "manager" -> UserRole.MANAGER
-                claimsRole?.lowercase() == "operator" || docRole == "operator" -> UserRole.OPERATOR
-                else -> UserRole.CUSTOMER
-            }
-
-            if (isEffectiveSuperAdmin && docRole != "admin") {
+            // Sync custom claims server-side for existing staff/superadmin accounts missing token claims
+            if (claimsRole == null && (verifiedSuperAdmin || docRole in listOf("admin", "manager", "operator"))) {
                 try {
-                    firestore.collection("users").document(firebaseUser.uid)
-                        .set(mapOf("role" to "admin"), SetOptions.merge())
+                    functions().getHttpsCallable("syncStaffClaims").call().await()
+                    claimsRole = readClaimsRole(firebaseUser, forceRefresh = true)
                 } catch (_: Exception) {}
             }
+
+            val role = resolveTrustedRole(
+                claimsRole = claimsRole,
+                docRole = docRole,
+                verifiedSuperAdmin = verifiedSuperAdmin
+            )
 
             val photoUrl = userDoc?.getString("profilePhoto") ?: userDoc?.getString("avatarUrl") ?: firebaseUser.photoUrl?.toString()
             val isOnline = userDoc?.getBoolean("isOnline") ?: true
             val lastActive = (userDoc?.get("lastActiveAtMillis") as? Number)?.toLong() ?: System.currentTimeMillis()
             val createdAtStr = userDoc?.getString("createdAt") ?: ""
 
-            val defaultName = if (isEffectiveSuperAdmin) "Nicat Rzayev" else cleanEmail.substringBefore('@').replaceFirstChar { it.uppercase() }
+            val defaultName = cleanEmail.substringBefore('@').replaceFirstChar { it.uppercase() }
 
             val user = User(
                 id = firebaseUser.uid,
@@ -271,24 +234,35 @@ class FirebaseAuthService(
 
             AuthResult.Success(user)
         } catch (e: Exception) {
-            val cleanEmail = email.trim().lowercase(Locale.ROOT)
-            if (isSuperAdminEmail(cleanEmail)) {
-                val superUser = User(
-                    id = "superadmin_${cleanEmail.substringBefore("@")}",
-                    fullName = "Nicat Rzayev",
-                    email = cleanEmail,
-                    phone = "+994500000000",
-                    university = "BestGroup.az",
-                    faculty = "Admin",
-                    degreeLevel = "Bakalavriat",
-                    role = UserRole.ADMIN,
-                    phoneVerified = true,
-                    isOnline = true
-                )
-                AuthResult.Success(superUser)
-            } else {
-                AuthResult.Error(mapFirebaseError(e), e)
-            }
+            AuthResult.Error(mapFirebaseError(e), e)
+        }
+    }
+
+    private fun functions(): FirebaseFunctions = FirebaseFunctions.getInstance("us-central1")
+
+    private suspend fun readClaimsRole(firebaseUser: FirebaseUser, forceRefresh: Boolean): String? {
+        return try {
+            val tokenResult = firebaseUser.getIdToken(forceRefresh).await()
+            (tokenResult.claims["role"] as? String)
+                ?: if (tokenResult.claims["admin"] == true) "admin"
+                else if (tokenResult.claims["manager"] == true) "manager"
+                else if (tokenResult.claims["operator"] == true) "operator"
+                else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun resolveTrustedRole(
+        claimsRole: String?,
+        docRole: String?,
+        verifiedSuperAdmin: Boolean
+    ): UserRole {
+        return when {
+            claimsRole?.lowercase() == "admin" || verifiedSuperAdmin || docRole == "admin" -> UserRole.ADMIN
+            claimsRole?.lowercase() == "manager" || docRole == "manager" -> UserRole.MANAGER
+            claimsRole?.lowercase() == "operator" || docRole == "operator" -> UserRole.OPERATOR
+            else -> UserRole.CUSTOMER
         }
     }
 
@@ -343,39 +317,25 @@ class FirebaseAuthService(
         return try {
             val doc = firestore.collection("users").document(userId).get().await()
             if (doc.exists()) {
-                val claimsRole = try {
-                    auth.currentUser?.let { curUser ->
-                        if (curUser.uid == userId) {
-                            val tokenResult = curUser.getIdToken(false).await()
-                            (tokenResult.claims["role"] as? String)
-                                ?: if (tokenResult.claims["admin"] == true) "admin"
-                                else if (tokenResult.claims["manager"] == true) "manager"
-                                else if (tokenResult.claims["operator"] == true) "operator"
-                                else null
-                        } else null
-                    }
-                } catch (_: Exception) {
-                    null
-                }
+                val curUser = auth.currentUser?.takeIf { it.uid == userId }
+                var claimsRole = curUser?.let { readClaimsRole(it, forceRefresh = false) }
 
-                val docEmail = doc.getString("email") ?: (if (auth.currentUser?.uid == userId) auth.currentUser?.email else "")
+                val docEmail = doc.getString("email") ?: (curUser?.email ?: "")
                 val docRole = doc.getString("role")?.lowercase()
-                val isSuperAdmin = isSuperAdminEmail(docEmail) || (auth.currentUser?.uid == userId && isSuperAdminEmail(auth.currentUser?.email))
+                val verifiedSuperAdmin = (curUser?.isEmailVerified == true) && isSuperAdminEmail(curUser.email ?: docEmail)
 
-                val role = when {
-                    isSuperAdmin -> UserRole.ADMIN
-                    claimsRole?.lowercase() == "admin" || docRole == "admin" -> UserRole.ADMIN
-                    claimsRole?.lowercase() == "manager" || docRole == "manager" -> UserRole.MANAGER
-                    claimsRole?.lowercase() == "operator" || docRole == "operator" -> UserRole.OPERATOR
-                    else -> UserRole.CUSTOMER
-                }
-
-                if (isSuperAdmin && docRole != "admin") {
+                if (curUser != null && claimsRole == null && (verifiedSuperAdmin || docRole in listOf("admin", "manager", "operator"))) {
                     try {
-                        firestore.collection("users").document(userId)
-                            .set(mapOf("role" to "admin"), SetOptions.merge())
+                        functions().getHttpsCallable("syncStaffClaims").call().await()
+                        claimsRole = readClaimsRole(curUser, forceRefresh = true)
                     } catch (_: Exception) {}
                 }
+
+                val role = resolveTrustedRole(
+                    claimsRole = claimsRole,
+                    docRole = docRole,
+                    verifiedSuperAdmin = verifiedSuperAdmin
+                )
 
                 val photoUrl = doc.getString("profilePhoto") ?: doc.getString("avatarUrl")
                 val isOnline = doc.getBoolean("isOnline") ?: false
@@ -385,7 +345,7 @@ class FirebaseAuthService(
                 User(
                     id = userId,
                     fullName = doc.getString("fullName") ?: "",
-                    email = docEmail ?: "",
+                    email = docEmail,
                     phone = doc.getString("phone") ?: "",
                     university = doc.getString("university") ?: "",
                     faculty = doc.getString("faculty") ?: "",
@@ -490,10 +450,12 @@ class FirebaseAuthService(
                 UserRole.OPERATOR -> "operator"
                 UserRole.CUSTOMER -> "customer"
             }
-            firestore.collection("users").document(targetUserId)
-                .set(mapOf("role" to roleStr), SetOptions.merge()).await()
+            functions().getHttpsCallable("setUserRole")
+                .call(mapOf("targetUid" to targetUserId, "role" to roleStr))
+                .await()
             true
         } catch (e: Exception) {
+            android.util.Log.e("FirebaseAuthService", "assignUserRole failed: ${e.message}", e)
             false
         }
     }
@@ -574,28 +536,33 @@ class FirebaseAuthService(
         if (!isEmail && cleanDigits.length < 7) return null
 
         return try {
-            val snapshot = firestore.collection("users").get().await()
-            val matchDoc = snapshot.documents.find { doc ->
-                val docEmail = (doc.getString("email") ?: "").trim()
-                val docPhone = (doc.getString("phone") ?: "").trim()
-                if (isEmail) {
-                    docEmail.equals(clean, ignoreCase = true)
-                } else {
-                    matchesPhoneNumber(docPhone, clean) || docEmail.equals(clean, ignoreCase = true)
-                }
-            }
-            if (matchDoc != null) {
-                mapDocToUser(matchDoc)
-            } else {
-                null
-            }
+            val res = functions().getHttpsCallable("lookupAccountForRecovery")
+                .call(mapOf("query" to clean))
+                .await()
+            val data = res.data as? Map<*, *> ?: return null
+            if (data["found"] != true) return null
+            val uid = (data["uid"] as? String).orEmpty()
+            if (uid.isBlank()) return null
+            User(
+                id = uid,
+                fullName = (data["fullName"] as? String) ?: "İstifadəçi",
+                email = (data["email"] as? String) ?: "",
+                phone = (data["phone"] as? String) ?: "",
+                university = "",
+                faculty = "",
+                degreeLevel = "Bakalavriat",
+                role = UserRole.CUSTOMER,
+                phoneVerified = (data["phoneVerified"] as? Boolean) ?: false
+            )
         } catch (e: Exception) {
-            android.util.Log.e("FirebaseAuthService", "findUserByPhone query failed: ${e.message}", e)
+            android.util.Log.e("FirebaseAuthService", "lookupAccountForRecovery failed: ${e.message}", e)
             null
         }
     }
 
     suspend fun updateUserPasswordInFirestore(userId: String, newPasswordPlain: String): Boolean {
+        val currentUid = auth.currentUser?.uid ?: return false
+        if (currentUid != userId || newPasswordPlain.length < 6) return false
         return try {
             firestore.collection("users").document(userId).set(
                 mapOf(

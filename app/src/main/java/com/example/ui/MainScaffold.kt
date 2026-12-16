@@ -49,6 +49,7 @@ fun MainApp(viewModel: MainViewModel) {
     val notifications by viewModel.notifications.collectAsState()
     val unreadNotifsCount = remember(notifications) { notifications.count { !it.isRead } }
     val currentUser by viewModel.currentUser.collectAsState()
+    val isCustomerPreviewMode by viewModel.isCustomerPreviewMode.collectAsState()
     val isUserLoggedIn = currentUser != null && destination != AppDestination.AUTH && viewModel.repository.isUserLoggedIn()
 
     // Real-time presence heartbeat while user is active in foreground
@@ -130,10 +131,10 @@ fun MainApp(viewModel: MainViewModel) {
                         com.example.model.UserRole.MANAGER,
                         com.example.model.UserRole.OPERATOR
                     ) || com.example.services.firebase.FirebaseAuthService.isSuperAdminEmail(currentUser?.email)
-                    if (isStaff) {
+                    if (isStaff && !isCustomerPreviewMode) {
                         AdminDashboardScreen(viewModel = viewModel)
                     } else {
-                        // Customer cannot view or open Admin Dashboard: redirect to Home
+                        // Customer or Customer Preview cannot view Admin Dashboard: redirect to Home
                         LaunchedEffect(Unit) {
                             viewModel.navigateTo(AppDestination.MAIN)
                         }
@@ -355,7 +356,7 @@ fun MainApp(viewModel: MainViewModel) {
                                         com.example.model.UserRole.MANAGER,
                                         com.example.model.UserRole.OPERATOR
                                     ) || com.example.services.firebase.FirebaseAuthService.isSuperAdminEmail(currentUser?.email)
-                                    if (isStaffUser) {
+                                    if (isStaffUser && !isCustomerPreviewMode) {
                                         AdminChatScreen(viewModel = viewModel)
                                     } else {
                                         ChatScreen(viewModel = viewModel)

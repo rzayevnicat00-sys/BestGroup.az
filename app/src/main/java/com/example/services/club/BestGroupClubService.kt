@@ -3,6 +3,7 @@ package com.example.services.club
 import com.example.model.*
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,6 +14,8 @@ import java.util.Locale
 import java.util.UUID
 
 class BestGroupClubService(private val firestore: FirebaseFirestore? = null) {
+
+    private fun functions(): FirebaseFunctions = FirebaseFunctions.getInstance("us-central1")
 
     private val _membership = MutableStateFlow(ClubMembership())
     val membership: StateFlow<ClubMembership> = _membership.asStateFlow()
@@ -118,8 +121,7 @@ class BestGroupClubService(private val firestore: FirebaseFirestore? = null) {
                     }
                 }
             }
-            // Seed defaults if empty
-            saveTierConfigs(defaultTierConfigs())
+            _tierConfigs.value = defaultTierConfigs()
         } catch (_: Exception) {
             _tierConfigs.value = defaultTierConfigs()
         }
@@ -169,11 +171,7 @@ class BestGroupClubService(private val firestore: FirebaseFirestore? = null) {
                     isActive = doc.getBoolean("isActive") ?: true
                 )
             }
-            if (list.isEmpty()) {
-                seedInitialCampaigns()
-            } else {
-                _campaigns.value = list
-            }
+            _campaigns.value = if (list.isEmpty()) defaultCampaigns() else list
         } catch (_: Exception) {
             _campaigns.value = defaultCampaigns()
         }
@@ -286,7 +284,13 @@ class BestGroupClubService(private val firestore: FirebaseFirestore? = null) {
         val fs = firestore ?: return
         try {
             val docRef = fs.collection("users").document(userId).collection("club").document("membership")
-            val doc = docRef.get().await()
+            var doc = docRef.get().await()
+            if (!doc.exists()) {
+                try {
+                    functions().getHttpsCallable("initializeClubMembership").call().await()
+                    doc = docRef.get().await()
+                } catch (_: Exception) {}
+            }
             if (doc.exists()) {
                 val totalSpent = (doc.getDouble("totalSpentAzn") ?: 0.0)
                 val bonusBal = (doc.getDouble("bonusBalanceAzn") ?: 0.0)
@@ -297,7 +301,9 @@ class BestGroupClubService(private val firestore: FirebaseFirestore? = null) {
                     savedCardNumber
                 } else {
                     val gen = generate16DigitCardNumber(userId)
-                    docRef.set(mapOf("cardNumber" to gen), com.google.firebase.firestore.SetOptions.merge())
+                    try {
+                        docRef.set(mapOf("cardNumber" to gen), SetOptions.merge()).await()
+                    } catch (_: Exception) {}
                     gen
                 }
                 val referredCount = (doc.getLong("referredUsersCount") ?: 0L).toInt()
@@ -326,10 +332,10 @@ class BestGroupClubService(private val firestore: FirebaseFirestore? = null) {
                 val initialCode = generateReferralCode(userId)
                 val initialCardNumber = generate16DigitCardNumber(userId)
                 val initialTier = ClubTier.STANDARD
-                val initialMembership = ClubMembership(
+                _membership.value = ClubMembership(
                     userId = userId,
                     tier = initialTier,
-                    bonusBalanceAzn = 5.0, // 5 AZN welcome bonus
+                    bonusBalanceAzn = 0.0,
                     totalSpentAzn = 0.0,
                     completedOrdersCount = 0,
                     referralCode = initialCode,
@@ -338,26 +344,6 @@ class BestGroupClubService(private val firestore: FirebaseFirestore? = null) {
                     totalReferralBonusAzn = 0.0,
                     perkList = getTierPerks(initialTier),
                     invitedFriends = emptyList()
-                )
-                _membership.value = initialMembership
-                docRef.set(
-                    mapOf(
-                        "totalSpentAzn" to 0.0,
-                        "bonusBalanceAzn" to 5.0,
-                        "completedOrdersCount" to 0,
-                        "referralCode" to initialCode,
-                        "cardNumber" to initialCardNumber,
-                        "referredUsersCount" to 0,
-                        "totalReferralBonusAzn" to 0.0,
-                        "createdAt" to System.currentTimeMillis()
-                    )
-                ).await()
-
-                addTransaction(
-                    userId = userId,
-                    amount = 5.0,
-                    isCredit = true,
-                    description = "Qoşulma bonusu (Xoş gəldiniz!)"
                 )
             }
 
@@ -426,120 +412,62 @@ class BestGroupClubService(private val firestore: FirebaseFirestore? = null) {
         adminAuditNote: String? = null
     ) {
         if (userId.isBlank() || amount <= 0.0) return
-        val cur = _membership.value
-        val newBal = if (isCredit) cur.bonusBalanceAzn + amount else (cur.bonusBalanceAzn - amount).coerceAtLeast(0.0)
-        val rounded = Math.round(newBal * 100.0) / 100.0
-        _membership.value = cur.copy(bonusBalanceAzn = rounded)
-        val fs = firestore ?: return
+        val fs = firestore
+        if (fs == null) {
+            val cur = _membership.value
+            val newBal = if (isCredit) cur.bonusBalanceAzn + amount else (cur.bonusBalanceAzn - amount).coerceAtLeast(0.0)
+            val rounded = Math.round(newBal * 100.0) / 100.0
+            _membership.value = cur.copy(bonusBalanceAzn = rounded)
+            return
+        }
+
+        // In production Firebase mode, all financial balance mutations go through server-side Cloud Functions.
         try {
-            val transId = UUID.randomUUID().toString()
-            val epoch = System.currentTimeMillis()
-            val dateStr = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(epoch))
-
-            val dataMap = mutableMapOf<String, Any>(
-                "amountAzn" to amount,
-                "isCredit" to isCredit,
-                "description" to description,
-                "orderId" to (orderId ?: ""),
-                "timestamp" to dateStr,
-                "timestampEpoch" to epoch
-            )
-            if (adminAuditNote != null) {
-                dataMap["adminAudit"] = adminAuditNote
+            if (!isCredit && adminAuditNote == null) {
+                functions().getHttpsCallable("redeemClubBonus").call(
+                    mapOf(
+                        "amountAzn" to amount,
+                        "orderId" to (orderId ?: ""),
+                        "description" to description
+                    )
+                ).await()
+                loadClubData(userId)
+            } else if (adminAuditNote != null) {
+                functions().getHttpsCallable("adminAdjustBonus").call(
+                    mapOf(
+                        "userId" to userId,
+                        "amountAzn" to amount,
+                        "isCredit" to isCredit,
+                        "reason" to description
+                    )
+                ).await()
+                loadClubData(userId)
             }
-
-            fs.collection("users").document(userId)
-                .collection("bonus_transactions").document(transId)
-                .set(dataMap).await()
-
-            fs.collection("users").document(userId).collection("club").document("membership")
-                .set(mapOf("bonusBalanceAzn" to rounded), SetOptions.merge())
-                .await()
-
-            loadTransactions(userId)
         } catch (_: Exception) {}
     }
 
     /**
-     * Called when an order is completed/ready. Calculates real bonus based on user tier and active campaigns.
-     * Prevents duplicate bonus awards using order ID lookup.
+     * Awards order completion bonus securely via server-side Cloud Function (idempotent by orderId).
      */
     suspend fun awardOrderCompletionBonus(userId: String, orderId: String, orderAmountAzn: Double) {
-        if (userId.isBlank() || orderAmountAzn <= 0.0) return
-        val fs = firestore ?: return
+        if (userId.isBlank() || orderId.isBlank() || orderAmountAzn <= 0.0) return
+        if (firestore == null) return
         try {
-            // Anti-duplication check: verify if bonus was already awarded for this order
-            val existing = fs.collection("users").document(userId)
-                .collection("bonus_transactions")
-                .whereEqualTo("orderId", orderId)
-                .get()
-                .await()
-            if (!existing.isEmpty) {
-                return // Already awarded
-            }
-
-            val cur = _membership.value
-            val cfg = getTierConfig(cur.tier)
-            var multiplier = 1.0
-
-            // Check if active campaign boosts bonus
-            val active2x = _campaigns.value.find { it.isActive && it.type == ClubCampaignType.DOUBLE_BONUS }
-            if (active2x != null) {
-                multiplier = active2x.bonusMultiplier
-            }
-
-            val bonusRate = cfg.bonusPercent * multiplier
-            val earnedBonus = Math.round((orderAmountAzn * bonusRate) * 100.0) / 100.0
-            val newTotalSpent = cur.totalSpentAzn + orderAmountAzn
-            val newCompletedCount = cur.completedOrdersCount + 1
-            val newTier = calculateTier(newTotalSpent, newCompletedCount)
-
-            addTransaction(
-                userId = userId,
-                amount = earnedBonus,
-                isCredit = true,
-                description = "Sifariş #${orderId.takeLast(6).uppercase()} bonusu (${(bonusRate * 100).toInt()}%)",
-                orderId = orderId
-            )
-
-            // Update membership stats
-            fs.collection("users").document(userId).collection("club").document("membership").set(
+            functions().getHttpsCallable("awardOrderCompletionBonus").call(
                 mapOf(
-                    "totalSpentAzn" to newTotalSpent,
-                    "completedOrdersCount" to newCompletedCount,
-                    "tier" to newTier.name
-                ), SetOptions.merge()
+                    "userId" to userId,
+                    "orderId" to orderId,
+                    "orderAmountAzn" to orderAmountAzn
+                )
             ).await()
-
-            _membership.value = _membership.value.copy(
-                totalSpentAzn = newTotalSpent,
-                completedOrdersCount = newCompletedCount,
-                tier = newTier,
-                perkList = getTierPerks(newTier)
-            )
-
-            // If user transitioned to higher tier, reward tier upgrade bonus!
-            if (newTier.ordinal > cur.tier.ordinal) {
-                val upgradeBonus = when (newTier) {
-                    ClubTier.SILVER -> 5.0
-                    ClubTier.GOLD -> 15.0
-                    ClubTier.PLATINUM -> 30.0
-                    else -> 0.0
-                }
-                if (upgradeBonus > 0) {
-                    addTransaction(
-                        userId = userId,
-                        amount = upgradeBonus,
-                        isCredit = true,
-                        description = "Təbriklər! ${newTier.title} səviyyəsinə yüksəliş bonusu"
-                    )
-                }
+            if (_membership.value.userId == userId) {
+                loadClubData(userId)
             }
         } catch (_: Exception) {}
     }
 
     /**
-     * Admin manual bonus adjustment with audit record.
+     * Admin manual bonus adjustment with server-side role verification & audit record.
      */
     suspend fun adminAdjustBonus(
         userId: String,
@@ -548,16 +476,24 @@ class BestGroupClubService(private val firestore: FirebaseFirestore? = null) {
         reason: String,
         adminName: String
     ): Result<Unit> {
+        if (firestore == null) {
+            val cur = _membership.value
+            val newBal = if (isCredit) cur.bonusBalanceAzn + amountAzn else (cur.bonusBalanceAzn - amountAzn).coerceAtLeast(0.0)
+            _membership.value = cur.copy(bonusBalanceAzn = Math.round(newBal * 100.0) / 100.0)
+            return Result.success(Unit)
+        }
         return try {
-            val note = "Admin: $adminName | Səbəb: $reason"
-            val desc = if (isCredit) "Admin tərəfindən bonus əlavə edildi ($reason)" else "Admin tərəfindən bonus silindi ($reason)"
-            addTransaction(
-                userId = userId,
-                amount = amountAzn,
-                isCredit = isCredit,
-                description = desc,
-                adminAuditNote = note
-            )
+            functions().getHttpsCallable("adminAdjustBonus").call(
+                mapOf(
+                    "userId" to userId,
+                    "amountAzn" to amountAzn,
+                    "isCredit" to isCredit,
+                    "reason" to reason
+                )
+            ).await()
+            if (_membership.value.userId == userId) {
+                loadClubData(userId)
+            }
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -565,68 +501,24 @@ class BestGroupClubService(private val firestore: FirebaseFirestore? = null) {
     }
 
     /**
-     * Register referral link when a friend signs up using an invite code.
-     * Prevents self-referral and duplicate signups.
+     * Registers a verified referral signup server-side without exposing club collection group data.
      */
     suspend fun registerReferralSignup(newUserId: String, newUserName: String, referralCode: String): Result<String> {
         val cleanCode = referralCode.trim().uppercase()
         if (cleanCode.isBlank()) return Result.failure(IllegalArgumentException("Dəvət kodu boşdur."))
-        val fs = firestore ?: return Result.failure(IllegalStateException("Baza əlçatan deyil"))
+        if (firestore == null) return Result.failure(IllegalStateException("Baza əlçatan deyil"))
 
         return try {
-            // Find referrer by referralCode across users collection
-            val membersQuery = fs.collectionGroup("club")
-                .whereEqualTo("referralCode", cleanCode)
-                .limit(1)
-                .get()
-                .await()
-
-            if (membersQuery.isEmpty) {
-                return Result.failure(IllegalArgumentException("Daxil edilən dəvət kodu tapılmadı."))
-            }
-
-            val referrerDoc = membersQuery.documents.first()
-            val referrerUserId = referrerDoc.reference.parent.parent?.id ?: ""
-
-            // Anti-fraud: cannot refer oneself
-            if (referrerUserId == newUserId) {
-                return Result.failure(IllegalStateException("Özünüzü dəvət edə bilməzsiniz."))
-            }
-
-            val today = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).format(Date())
-            val referralId = "ref_${UUID.randomUUID()}"
-
-            // Record in referrer's list
-            fs.collection("users").document(referrerUserId)
-                .collection("club_referrals").document(referralId)
-                .set(
-                    mapOf(
-                        "invitedUserId" to newUserId,
-                        "invitedUserName" to newUserName,
-                        "status" to "REGISTERED",
-                        "joinedDate" to today,
-                        "bonusEarnedAzn" to 5.0
-                    )
-                ).await()
-
-            // Give new user welcome referral bonus
-            addTransaction(
-                userId = newUserId,
-                amount = 5.0,
-                isCredit = true,
-                description = "Dost dəvəti ilə qeydiyyat bonusu ($cleanCode)"
-            )
-
-            // Reward referrer immediately with partial bonus, rest on first order
-            fs.collection("users").document(referrerUserId)
-                .collection("club").document("membership")
-                .set(
-                    mapOf(
-                        "referredUsersCount" to com.google.firebase.firestore.FieldValue.increment(1)
-                    ), SetOptions.merge()
-                ).await()
-
-            Result.success(referrerUserId)
+            val res = functions().getHttpsCallable("applyReferralCode").call(
+                mapOf(
+                    "referralCode" to cleanCode,
+                    "newUserName" to newUserName
+                )
+            ).await()
+            val data = res.data as? Map<*, *>
+            val referrerId = (data?.get("referrerUserId") as? String).orEmpty()
+            loadClubData(newUserId)
+            Result.success(referrerId)
         } catch (e: Exception) {
             Result.failure(e)
         }

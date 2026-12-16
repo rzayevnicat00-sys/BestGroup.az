@@ -142,6 +142,7 @@ class MainViewModel @JvmOverloads constructor(
 
     // Data streams from repository
     val currentUser = repository.currentUser
+    val isCustomerPreviewMode = repository.isCustomerPreviewMode
     val themeMode = repository.themeMode
     val catalogServices = repository.catalogServices
     val services = repository.services
@@ -1011,6 +1012,10 @@ class MainViewModel @JvmOverloads constructor(
         profileUpdateSuccess.value = false
     }
 
+    fun setCustomerPreviewMode(enabled: Boolean) {
+        repository.setCustomerPreviewMode(enabled)
+    }
+
     fun switchUserRole(newRole: UserRole) {
         repository.switchUserRole(newRole)
     }
@@ -1783,23 +1788,18 @@ class MainViewModel @JvmOverloads constructor(
         get() = getApplication<Application>()
 
     /**
-     * Firebase Phone Number Verification (PNV)
-     * Test sessiyası Firebase konsolundan təqdim edilmiş tokenlə aktivləşdirilir:
-     * AawNgEpl2ovU84ZNo6a-RslOhZLF9Sm3nR0kHTsNVgmMZdMjFkXB4opzQtxkClcOx_dTdcz5k2JIReYoOpOtKYtQjAduE_SJZUy66BF0dxAczfyz-OjuEIoYHpDh-DKxHkLmXG9Xw3Zk0OMPGOhKCE83aA
+     * Firebase Phone Number Verification (PNV).
+     * Never bundles static test tokens in source; debug test tokens may only be passed dynamically in BuildConfig.DEBUG.
      */
-    suspend fun verifyPhoneNumber(activityContext: Context? = null): String {
-        // Initialize Firebase Phone Number Verification
+    suspend fun verifyPhoneNumber(activityContext: Context? = null, debugTestToken: String? = null): String {
         val fpnv = FirebasePhoneNumberVerification.getInstance()
-
-        // Enable Test session
-        fpnv.enableTestSession("AawNgEpl2ovU84ZNo6a-RslOhZLF9Sm3nR0kHTsNVgmMZdMjFkXB4opzQtxkClcOx_dTdcz5k2JIReYoOpOtKYtQjAduE_SJZUy66BF0dxAczfyz-OjuEIoYHpDh-DKxHkLmXG9Xw3Zk0OMPGOhKCE83aA")
-
-        // Trigger the Firebase PNV pop up
-        val targetContext = activityContext ?: context!!
+        if (com.example.BuildConfig.DEBUG && !debugTestToken.isNullOrBlank()) {
+            fpnv.enableTestSession(debugTestToken)
+        }
+        val targetContext = activityContext ?: context
+            ?: throw IllegalStateException("Context mövcud deyil")
         val response = fpnv.getVerifiedPhoneNumber(targetContext).await()
-        val phoneNumber = response.getPhoneNumber()
-
-        return phoneNumber
+        return response.getPhoneNumber()
     }
 
     companion object {
